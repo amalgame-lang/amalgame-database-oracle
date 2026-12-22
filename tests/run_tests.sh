@@ -219,6 +219,73 @@ run_test() {
     fi
 }
 
+# Query (v0.4) returns text in the client character set; UTF-8 for
+# the tests unless the caller chose otherwise.
+export NLS_LANG="${NLS_LANG:-AMERICAN_AMERICA.AL32UTF8}"
+OCI_FLAGS=""
+[ -n "$OCI_INC" ] && OCI_FLAGS="-I$OCI_INC"
+[ -n "$OCI_LIB" ] && OCI_FLAGS="$OCI_FLAGS -L$OCI_LIB -Wl,-rpath,$OCI_LIB"
+
+# ── v0.4 offline tests: no server needed ─────────────
+# unit_rows.c builds result sets by hand and reads them back through
+# the typed accessors; stdlib_oracle_offline.am runs Query against a handle
+# whose connection failed. Both only need the client headers + libs.
+OFFLINE_OUT=""
+OFFLINE_BUILD=""
+if [ "$OCI_OK" = "1" ]; then
+    if gcc -O2 -w -I"$AMC_RUNTIME" -I"$PKG_RUNTIME" \
+            "$SCRIPT_DIR/unit_rows.c" -lgc -lm -ldl -lpthread $OCI_FLAGS -lclntsh \
+            -o "$BUILD_DIR/unit_rows" 2>"$BUILD_DIR/unit.log"; then
+        OFFLINE_OUT="$("$BUILD_DIR/unit_rows" 2>&1)"
+    else
+        OFFLINE_BUILD="unit_rows.c: $(head -3 "$BUILD_DIR/unit.log" | tr '\n' '|')"
+    fi
+    cp "$SCRIPT_DIR/stdlib_oracle_offline.am" "$PROJ_DIR/offline.am"
+    if out=$(cd "$PROJ_DIR" && "$AMC" -o offline offline.am 2>&1) \
+            && gcc -O2 -w -I"$AMC_RUNTIME" -I"$PKG_RUNTIME" "$PROJ_DIR/offline.c" \
+                   -lgc -lm -ldl -lpthread $OCI_FLAGS -lclntsh \
+                   -o "$PROJ_DIR/offline" 2>"$BUILD_DIR/offline.log"; then
+        OFFLINE_OUT="$OFFLINE_OUT
+$("$PROJ_DIR/offline" 2>&1)"
+    else
+        OFFLINE_BUILD="$OFFLINE_BUILD offline.am: $(echo "$out" | head -3 | tr '\n' '|') $(head -3 "$BUILD_DIR/offline.log" 2>/dev/null | tr '\n' '|')"
+    fi
+fi
+
+run_offline() {
+    local name="$1"
+    local expected="$2"
+    printf "  %-38s" "$name"
+    if [ "$OCI_OK" = "0" ]; then
+        echo -e "${YELLOW}SKIP${NC} (Instant Client SDK not installed)"
+        SKIP=$((SKIP + 1)); return
+    fi
+    if echo "$OFFLINE_OUT" | grep -qF "$expected"; then
+        echo -e "${GREEN}PASS${NC}"; PASS=$((PASS + 1))
+    else
+        echo -e "${RED}FAIL${NC}"
+        echo "    expected: $expected"
+        [ -n "$OFFLINE_BUILD" ] && echo "    build:    $OFFLINE_BUILD"
+        echo "    got:      $(echo "$OFFLINE_OUT" | grep -F "$expected" -m1 || echo "$OFFLINE_OUT" | grep FAIL | head -3 | tr '\n' '|')"
+        FAIL=$((FAIL + 1))
+    fi
+}
+
+echo "── Offline (no server) ─────────────────────"
+for c in "unit shape" "unit column names" "unit getint 64-bit" "unit getstring utf-8" \
+         "unit getfloat" "unit getbool" "unit isnull vs empty string" \
+         "unit getint on text sets RowsError" "unit getfloat on text sets RowsError" \
+         "unit getbool on text sets RowsError" "unit getint on decimal sets RowsError" \
+         "unit out of range is safe" "unit getbool spellings" "unit row growth" \
+         "unit real formatting" "unit query without connection" "unit null rows handle" \
+         "unit number text keeps a leading zero" "unit blob to hex text" \
+         "unit column type mapping" "unit oci number text" "unit oci date text" \
+         "unit oci timestamp text" \
+         "offline open fails" "offline query error" "offline accessors are safe"; do
+    run_offline "$c" "[PASS] $c"
+done
+echo ""
+
 echo "── Oracle Database ─────────────────────────"
 run_test "open"                    "[PASS] open"
 run_test "ServerVersion"           "[PASS] ServerVersion"
@@ -240,6 +307,25 @@ run_test "rollback"                  "[PASS] rollback"
 run_test "rollback drops insert"     "[PASS] rollback drops insert"
 run_test "commit"                    "[PASS] commit"
 run_test "commit persists insert"    "[PASS] commit persists insert"
+
+# ── v0.4: typed result sets ──
+run_test "query shape"                     "[PASS] query shape"
+run_test "column names"                    "[PASS] column names"
+run_test "getint 64-bit"                   "[PASS] getint 64-bit"
+run_test "getstring utf-8"                 "[PASS] getstring utf-8"
+run_test "getfloat"                        "[PASS] getfloat"
+run_test "getbool"                         "[PASS] getbool"
+run_test "isnull"                          "[PASS] isnull"
+run_test "getint on text sets RowsError"   "[PASS] getint on text sets RowsError"
+run_test "out of range is safe"            "[PASS] out of range is safe"
+run_test "query insert + injection"        "[PASS] query insert + injection foiled"
+run_test "query error reported"            "[PASS] query error reported"
+run_test "query arity check"               "[PASS] query arity check"
+run_test "query dml inside transaction"    "[PASS] query dml inside transaction"
+run_test "number and binary float"         "[PASS] number and binary float columns"
+run_test "date and timestamp"              "[PASS] date and timestamp columns"
+run_test "clob, blob and raw"              "[PASS] clob, blob and raw columns"
+run_test "numbers and dates ignore nls"    "[PASS] numbers and dates ignore nls"
 
 run_test "Close drops connection"  "[PASS] Close drops connection"
 

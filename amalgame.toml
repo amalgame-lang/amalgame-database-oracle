@@ -53,10 +53,13 @@
 #   "//host/service"           — default port 1521
 #   "myalias"                  — TNS alias from $ORACLE_HOME/network/admin/tnsnames.ora
 #
-# Out of scope (v2):
-#   - Bind variables (`:1`, `:name`) via OCIBindByPos / OCIBindByName
+# Surface (v0.3): ExecBind / QueryBindAll (:1 placeholders), Begin / Commit / Rollback
+# Surface (v0.4): Query(sql, params) → OracleRows + typed accessors
+#   RowCount / ColumnCount / ColumnName / ColumnIndex / IsNull /
+#   GetString / GetInt / GetFloat / GetBool / RowsError
+#
+# Out of scope (later):
 #   - OCIStmtPrepare2 + statement caching
-#   - Typed column accessors (AsInt / AsBytes / AsTimestamp)
 #   - Session pooling (`OCISessionPool*`) — Oracle connections
 #     are expensive enough that pooling is a real ask
 #   - PL/SQL OUT / INOUT bind variables
@@ -70,9 +73,9 @@
 
 [package]
 name              = "amalgame-database-oracle"
-version           = "0.3.0"
+version           = "0.4.0"
 license           = "Apache-2.0"
-description       = "Oracle Database binding for Amalgame — dynamic-linked to Oracle Instant Client (OCI). v0.3 adds parameter binding (:1 placeholders via OCIBindByPos) and transactions."
+description       = "v0.4.0: typed result sets — Query() with GetInt / GetFloat / GetBool / GetString / IsNull and column names, same API as the postgresql and sqlite packages (NULL reported apart from other values, NUMBER as exact 64-bit integers or decimals, DATE / TIMESTAMP as ISO text, independent of NLS settings). Oracle Database binding for Amalgame — dynamic-linked to Oracle Instant Client (OCI). Parameter binding (:1 placeholders via OCIBindByPos) and transactions since v0.3."
 authors           = ["Bastien Mouget"]
 required-amalgame = ">=0.8.40"
 schema-version    = 1
@@ -112,5 +115,19 @@ QueryBindAll   = { returns = "AmalgameList*", returns_generic = "List<List<strin
 Begin          = { returns = "code_bool" }
 Commit         = { returns = "code_bool" }
 Rollback       = { returns = "code_bool" }
+# v0.4: typed result sets, same API as amalgame-database-postgresql
+# v0.4. Query keeps SQL NULL apart from other values and parses cells
+# on demand; see the header for the type mapping and the error model.
+Query          = { returns = "AmalgameOracleRows*" }
+RowCount       = { returns = "i64" }
+ColumnCount    = { returns = "i64" }
+ColumnName     = { returns = "code_string" }
+ColumnIndex    = { returns = "i64" }
+IsNull         = { returns = "code_bool" }
+GetString      = { returns = "code_string" }
+GetInt         = { returns = "i64" }
+GetFloat       = { returns = "double" }
+GetBool        = { returns = "code_bool" }
+RowsError      = { returns = "code_string" }
 
 [dependencies]

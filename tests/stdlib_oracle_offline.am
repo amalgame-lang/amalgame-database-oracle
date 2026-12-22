@@ -1,0 +1,45 @@
+// Offline test: Amalgame.Database.Oracle typed result sets (v0.4)
+// without a server. Opens a connection to a port nothing listens on
+// and checks that Query and every accessor report the error instead
+// of crashing. Also proves the manifest types (Query returns a
+// OracleRows, GetInt an int, GetFloat a float, ...) compile.
+
+namespace Tests
+
+import Amalgame.Database.Oracle
+
+public class Program {
+    public static void Main(string[] args) {
+        let db = Oracle.Open("nobody", "x", "//127.0.0.1:1/NOSERVICE")
+        if (!Oracle.IsOpen(db) && String_Length(Oracle.LastError(db)) > 0) {
+            Console.WriteLine("[PASS] offline open fails")
+        } else {
+            Console.WriteLine("[FAIL] offline open fails")
+        }
+
+        let params: List<string> = new List<string>()
+        params.Add("1")
+        let rows = Oracle.Query(db, "SELECT id FROM t WHERE id = :1", params)
+        if (Oracle.RowCount(rows) == 0 && Oracle.ColumnCount(rows) == 0
+                && Oracle.RowsError(rows) == "connection not open"
+                && Oracle.LastError(db) == "connection not open") {
+            Console.WriteLine("[PASS] offline query error")
+        } else {
+            Console.WriteLine("[FAIL] offline query error: " + Oracle.RowsError(rows))
+        }
+
+        let i: int = Oracle.GetInt(rows, 0, 0)
+        let f: float = Oracle.GetFloat(rows, 0, 0)
+        let b: bool = Oracle.GetBool(rows, 0, 0)
+        let s: string = Oracle.GetString(rows, 0, 0)
+        let n: bool = Oracle.IsNull(rows, 0, 0)
+        let name: string = Oracle.ColumnName(rows, 0)
+        let idx: int = Oracle.ColumnIndex(rows, "id")
+        if (i == 0 && f == 0.0 && !b && s == "" && !n && name == "" && idx == -1
+                && String_Length(Oracle.RowsError(rows)) > 0) {
+            Console.WriteLine("[PASS] offline accessors are safe")
+        } else {
+            Console.WriteLine("[FAIL] offline accessors are safe")
+        }
+    }
+}

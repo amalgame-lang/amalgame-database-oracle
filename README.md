@@ -65,7 +65,7 @@ at link time.
 
 ```bash
 amc package add oracle                                              # via index
-amc package add github.com/amalgame-lang/amalgame-database-oracle@v0.2.0
+amc package add github.com/amalgame-lang/amalgame-database-oracle@v0.4.0
 ```
 
 Requires **amc 0.8.40+** (for `returns_generic` on QueryAll).
@@ -116,6 +116,15 @@ Oracle.Close(db)
 | `Oracle.Begin(db)` | `bool` | Start transaction; suppresses Exec autocommit (v0.3+) |
 | `Oracle.Commit(db)` | `bool` | `OCITransCommit` then restore autocommit (v0.3+) |
 | `Oracle.Rollback(db)` | `bool` | `OCITransRollback` then restore autocommit (v0.3+) |
+| `Oracle.Query(db, sql, params)` | `OracleRows` | Parameterised statement, typed result set (v0.4+) |
+| `Oracle.RowCount(rows)` / `ColumnCount(rows)` | `int` | Result shape (v0.4+) |
+| `Oracle.ColumnName(rows, col)` / `ColumnIndex(rows, name)` | `string` / `int` | Column names; `ColumnIndex` gives -1 for an unknown name (v0.4+) |
+| `Oracle.IsNull(rows, row, col)` | `bool` | SQL NULL (Oracle stores `''` as NULL) (v0.4+) |
+| `Oracle.GetString(rows, row, col)` | `string` | Cell text; `""` for NULL (v0.4+) |
+| `Oracle.GetInt(rows, row, col)` | `int` | 64-bit integer (v0.4+) |
+| `Oracle.GetFloat(rows, row, col)` | `float` | Double precision (v0.4+) |
+| `Oracle.GetBool(rows, row, col)` | `bool` | `1`/`0` (`NUMBER(1)` flags), `true`/`false` (any case), `t`/`f` (v0.4+) |
+| `Oracle.RowsError(rows)` | `string` | Query error, or the last accessor error (v0.4+) |
 
 ### Parameter binding (v0.3+)
 
@@ -143,6 +152,66 @@ restores autocommit; `Rollback` invokes `OCITransRollback` and
 restores autocommit. Backwards compatible — code that never calls
 `Begin` keeps v1's autocommit-per-Exec behaviour.
 
+### Typed result sets (v0.4+)
+
+```amalgame
+let params: List<string> = new List<string>()
+params.Add("18")
+let rows = Oracle.Query(db,
+    "SELECT id, name, score, active FROM users WHERE age >= :1 ORDER BY id", params)
+if (String_Length(Oracle.RowsError(rows)) > 0) {
+    Console.WriteLine("query failed: " + Oracle.RowsError(rows))
+    return
+}
+let nameCol: int = Oracle.ColumnIndex(rows, "NAME")
+for i in 0..Oracle.RowCount(rows) {
+    let id: int       = Oracle.GetInt(rows, i, 0)
+    let name: string  = if (Oracle.IsNull(rows, i, nameCol)) { "(none)" } else { Oracle.GetString(rows, i, nameCol) }
+    let score: float  = Oracle.GetFloat(rows, i, 2)
+    let active: bool  = Oracle.GetBool(rows, i, 3)
+}
+```
+
+Same API as `amalgame-database-postgresql` (v0.4+) and
+`amalgame-database-sqlite` (v0.5+): code moves between the drivers by
+changing the placeholders only (`:1` here, `$1` for PostgreSQL, `?`
+for the others).
+
+`Query` takes the same `:1`, `:2` parameters as `ExecBind` (pass an
+empty list when there are none). A `SELECT` is copied once and the
+accessors then parse cells on demand. Any other statement (`INSERT`,
+`UPDATE`, `DELETE`, PL/SQL) runs once, gives 0 rows and updates
+`Changes`; outside `Begin` / `Commit` it is committed, like
+`ExecBind`.
+
+Two Oracle rules to keep in mind when moving code from another
+driver:
+
+- Oracle stores `''` as NULL, so `IsNull` is true for a value written
+  as `''` (`GetString` gives `""` either way).
+- Unquoted column names come back in upper case: `ColumnIndex(rows,
+  "NAME")`, or quote the alias (`SELECT name AS "name"`).
+
+| Column type | Read with | Notes |
+|---|---|---|
+| `NUMBER`, `INTEGER`, `FLOAT` | `GetInt` / `GetFloat` | Exact decimal text (`2.5`, `-0.125`, `9007199254740993`): 64-bit integers stay exact |
+| `NUMBER(1)` flags | `GetBool` | `1` / `0` |
+| `BINARY_FLOAT`, `BINARY_DOUBLE` | `GetFloat` | `GetString` gives the shortest exact text |
+| `DATE` | `GetString` | `2026-12-22 10:30:00` |
+| `TIMESTAMP(n)` | `GetString` | `2026-12-22 10:30:00.123456` (n digits) |
+| `VARCHAR2`, `CHAR`, `NVARCHAR2`, `NCHAR` | `GetString` | Client character set: set `NLS_LANG=.AL32UTF8` for UTF-8 |
+| `CLOB`, `LONG` | `GetString` | Up to 1 MiB |
+| `RAW`, `BLOB` | `GetString` | Hex text; `BLOB` up to 64 KiB |
+| `TIMESTAMP WITH TIME ZONE`, `INTERVAL`, `ROWID` | `GetString` | Oracle's text conversion (follows NLS settings) |
+
+Numbers, `DATE` and `TIMESTAMP` do not depend on NLS settings: the
+decimal separator is always `.` and dates are ISO-like. A value longer
+than its limit is cut and `RowsError` names the column.
+
+Accessors never crash. A NULL cell, an out-of-range index or a
+cell that does not parse returns the zero value (`0`, `0.0`,
+`false`, `""`); the last two also set `RowsError(rows)`.
+
 ### Connection string (Easy Connect)
 
 ```text
@@ -157,34 +226,30 @@ needs no `tnsnames.ora` and no `$ORACLE_HOME`-relative config. If
 you prefer TNS aliases, set `TNS_ADMIN` to the directory
 containing your `tnsnames.ora` before calling `Open`.
 
-## Pixel layout / data model
+## Data model
 
-The v1 surface binds every output column with `SQLT_STR` and a
-fixed 4001-byte buffer. That covers VARCHAR2(4000) (Oracle's
-non-LOB string maximum), NUMBER (~40 chars text-formatted),
+`QueryAll` and `QueryBindAll` bind every output column with
+`SQLT_STR` and a fixed 4001-byte buffer. That covers VARCHAR2(4000)
+(Oracle's non-LOB string maximum), NUMBER (~40 chars text-formatted),
 DATE/TIMESTAMP (~30 chars), RAW (~hex-pair-per-byte up to ~2 KB),
 and ROWID (~18 chars). CLOB / BLOB / LONG columns truncate at
-4000 bytes — v2 will add `OCILobRead` streaming.
+4000 bytes. NULL cells materialise as `""`; numbers and dates follow
+the session's NLS settings.
 
-NULL cells materialise as `""` via the OCI indicator vector —
-callers that need to distinguish `NULL` from `''` should wait
-for v2's bind-variable + typed-accessor surface.
+Use `Query` (v0.4+) when NULL must be reported, when you want numbers
+and booleans, or for NLS-independent numbers and dates.
 
-Autocommit is on for `Exec()` (`OCI_COMMIT_ON_SUCCESS`) — Oracle
-otherwise opens an implicit transaction. v2 will surface
-`Begin / Commit / Rollback`.
+`Exec()` autocommits (`OCI_COMMIT_ON_SUCCESS`) unless `Begin` opened
+a transaction (see above).
 
-## Deferred to v2
+## Not yet supported
 
-- Bind variables (`:1`, `:name`) via `OCIBindByPos` / `OCIBindByName`
 - `OCIStmtPrepare2` + statement / cursor caching
-- Typed column accessors (`AsInt(col)`, `AsBytes(col)`, `AsTimestamp(col)`)
 - Session pooling (`OCISessionPool*`) — Oracle connections are
   expensive enough that pooling is a real ask
-- PL/SQL OUT / INOUT bind variables
+- PL/SQL OUT / INOUT bind variables, `RETURNING … INTO`
 - LOB streaming (`OCILobRead` / `OCILobWrite` / `OCILobAppend`)
 - Continuous query notification
-- Explicit transaction control (`Begin` / `Commit` / `Rollback`)
 
 ## Threading
 
@@ -199,7 +264,14 @@ fine.
 ./tests/run_tests.sh /path/to/amc
 ```
 
-Triple-gated runner. The Instant Client SDK AND a reachable
+The offline cases (v0.4+) need only the Instant Client:
+`tests/unit_rows.c` builds result sets by hand and checks every typed
+accessor (NULL handling, 64-bit integers, parse errors, out-of-range
+indexes) plus the OCI number / DATE / TIMESTAMP text conversions,
+which work without a server; `tests/stdlib_oracle_offline.am` runs
+`Query` on a connection that failed.
+
+The server cases are triple-gated. The Instant Client SDK AND a reachable
 Oracle server on `127.0.0.1:1521` AND `ORACLE_USER` +
 `ORACLE_PASSWORD` env vars all need to be set, else every case
 SKIPs cleanly. Start a server locally with:

@@ -212,6 +212,172 @@ public class Program {
             Console.WriteLine("[FAIL] commit lost insert: " + String_FromInt(frankRows.Count()))
         }
 
+        // ── v0.4: typed result sets ──────────────────────────
+        // The runner exports NLS_LANG=AMERICAN_AMERICA.AL32UTF8 so
+        // 'Zoé' travels as UTF-8.
+        let noParams: List<string> = new List<string>()
+        Oracle.Exec(db, "DROP TABLE amctest_typed")
+        let typedOk: bool = Oracle.Exec(db,
+            "CREATE TABLE amctest_typed (id NUMBER(19), name VARCHAR2(100), score NUMBER, active NUMBER(1))")
+        if (!typedOk) {
+            Console.WriteLine("[FAIL] create amctest_typed: " + Oracle.LastError(db))
+        }
+        Oracle.Exec(db, "INSERT INTO amctest_typed VALUES (9007199254740993, 'Zoé', 2.5, 1)")
+        Oracle.Exec(db, "INSERT INTO amctest_typed VALUES (2, '', NULL, 0)")
+        Oracle.Exec(db, "INSERT INTO amctest_typed VALUES (3, NULL, -0.125, NULL)")
+
+        let t = Oracle.Query(db,
+            "SELECT id, name, score, active FROM amctest_typed ORDER BY id DESC", noParams)
+        if (Oracle.RowCount(t) == 3 && Oracle.ColumnCount(t) == 4) {
+            Console.WriteLine("[PASS] query shape")
+        } else {
+            Console.WriteLine("[FAIL] query shape: " + Oracle.RowsError(t))
+        }
+        // Unquoted names come back in upper case.
+        if (Oracle.ColumnName(t, 2) == "SCORE" && Oracle.ColumnIndex(t, "ACTIVE") == 3
+                && Oracle.ColumnIndex(t, "nope") == -1) {
+            Console.WriteLine("[PASS] column names")
+        } else {
+            Console.WriteLine("[FAIL] column names: " + Oracle.ColumnName(t, 2))
+        }
+        // Row 0 = id 9007199254740993 (> 2^53: must not go through a double)
+        if (Oracle.GetInt(t, 0, 0) == 9007199254740993 && Oracle.GetString(t, 0, 0) == "9007199254740993") {
+            Console.WriteLine("[PASS] getint 64-bit")
+        } else {
+            Console.WriteLine("[FAIL] getint 64-bit: " + Oracle.GetString(t, 0, 0))
+        }
+        if (Oracle.GetString(t, 0, 1) == "Zoé") {
+            Console.WriteLine("[PASS] getstring utf-8")
+        } else {
+            Console.WriteLine("[FAIL] getstring utf-8: " + Oracle.GetString(t, 0, 1))
+        }
+        let sc: float = Oracle.GetFloat(t, 0, 2)
+        let neg: float = Oracle.GetFloat(t, 1, 2)
+        if (sc == 2.5 && neg == -0.125 && Oracle.GetString(t, 0, 2) == "2.5" && Oracle.GetString(t, 1, 2) == "-0.125") {
+            Console.WriteLine("[PASS] getfloat")
+        } else {
+            Console.WriteLine("[FAIL] getfloat: " + Oracle.GetString(t, 0, 2) + " / " + Oracle.GetString(t, 1, 2))
+        }
+        if (Oracle.GetBool(t, 0, 3) && !Oracle.GetBool(t, 2, 3) && Oracle.IsNull(t, 1, 3)) {
+            Console.WriteLine("[PASS] getbool")
+        } else {
+            Console.WriteLine("[FAIL] getbool")
+        }
+        // Rows sorted by id DESC: row 0 = 9007…, row 1 = 3, row 2 = 2.
+        // id 3: name NULL; id 2: name '' — which Oracle stores as NULL.
+        if (Oracle.IsNull(t, 1, 1) && Oracle.IsNull(t, 2, 1)
+                && Oracle.GetString(t, 2, 1) == "" && Oracle.IsNull(t, 2, 2)
+                && !Oracle.IsNull(t, 0, 0) && !Oracle.IsNull(t, 2, 3)) {
+            Console.WriteLine("[PASS] isnull")
+        } else {
+            Console.WriteLine("[FAIL] isnull")
+        }
+        if (Oracle.GetInt(t, 0, 1) == 0 && String_Length(Oracle.RowsError(t)) > 0) {
+            Console.WriteLine("[PASS] getint on text sets RowsError")
+        } else {
+            Console.WriteLine("[FAIL] getint on text sets RowsError")
+        }
+        let oob: string = Oracle.GetString(t, 99, 0)
+        if (oob == "" && !Oracle.IsNull(t, 99, 0)) {
+            Console.WriteLine("[PASS] out of range is safe")
+        } else {
+            Console.WriteLine("[FAIL] out of range is safe")
+        }
+
+        // DML through Query: 0 rows, Changes updated, bound value kept as data.
+        let qp: List<string> = new List<string>()
+        qp.Add("x'); DROP TABLE amctest_typed; --")
+        let ins = Oracle.Query(db, "INSERT INTO amctest_typed (id, name) VALUES (4, :1)", qp)
+        let insChanges: int = Oracle.Changes(db)
+        let idp: List<string> = new List<string>()
+        idp.Add("4")
+        let back = Oracle.Query(db, "SELECT id, name FROM amctest_typed WHERE id = :1", idp)
+        let still = Oracle.QueryAll(db, "SELECT count(*) FROM amctest_typed")
+        if (Oracle.RowCount(ins) == 0 && Oracle.ColumnCount(ins) == 0 && insChanges == 1
+                && Oracle.GetInt(back, 0, 0) == 4
+                && Oracle.GetString(back, 0, 1) == "x'); DROP TABLE amctest_typed; --"
+                && still.Count() == 1) {
+            Console.WriteLine("[PASS] query insert + injection foiled")
+        } else {
+            Console.WriteLine("[FAIL] query insert + injection foiled: " + Oracle.LastError(db))
+        }
+
+        let bad = Oracle.Query(db, "SELECT * FROM amctest_missing", noParams)
+        if (Oracle.RowCount(bad) == 0 && String_Length(Oracle.RowsError(bad)) > 0
+                && String_Length(Oracle.LastError(db)) > 0) {
+            Console.WriteLine("[PASS] query error reported")
+        } else {
+            Console.WriteLine("[FAIL] query error reported")
+        }
+
+        let arity = Oracle.Query(db, "SELECT id FROM amctest_typed WHERE id = :1", noParams)
+        if (String_Contains(Oracle.RowsError(arity), "param count mismatch")) {
+            Console.WriteLine("[PASS] query arity check")
+        } else {
+            Console.WriteLine("[FAIL] query arity check: " + Oracle.RowsError(arity))
+        }
+
+        // Query DML honours Begin / Rollback.
+        Oracle.Begin(db)
+        Oracle.Query(db, "INSERT INTO amctest_typed (id) VALUES (99)", noParams)
+        Oracle.Rollback(db)
+        let gone = Oracle.Query(db, "SELECT count(*) FROM amctest_typed WHERE id = 99", noParams)
+        if (Oracle.GetInt(gone, 0, 0) == 0 && String_Length(Oracle.RowsError(gone)) == 0) {
+            Console.WriteLine("[PASS] query dml inside transaction")
+        } else {
+            Console.WriteLine("[FAIL] query dml inside transaction: " + Oracle.GetString(gone, 0, 0))
+        }
+
+        // Oracle-specific column types.
+        Oracle.Exec(db, "DROP TABLE amctest_types2")
+        Oracle.Exec(db,
+            "CREATE TABLE amctest_types2 (price NUMBER(10,2), bd BINARY_DOUBLE, bf BINARY_FLOAT, "
+            + "d DATE, ts TIMESTAMP(6), note CLOB, bin BLOB, r RAW(4))")
+        let seedOk: bool = Oracle.Exec(db,
+            "INSERT INTO amctest_types2 VALUES (12.50, 0.1, 0.1, "
+            + "TO_DATE('2026-12-22 10:30:05', 'YYYY-MM-DD HH24:MI:SS'), "
+            + "TO_TIMESTAMP('2026-12-22 10:30:00.123456', 'YYYY-MM-DD HH24:MI:SS.FF6'), "
+            + "TO_CLOB(RPAD('a', 4000, 'a')) || RPAD('b', 1000, 'b'), "
+            + "TO_BLOB(HEXTORAW('DEADBEEF')), HEXTORAW('CAFE'))")
+        if (!seedOk) {
+            Console.WriteLine("[FAIL] seed amctest_types2: " + Oracle.LastError(db))
+        }
+        let m = Oracle.Query(db, "SELECT price, bd, bf, d, ts, note, bin, r FROM amctest_types2", noParams)
+        let price: float = Oracle.GetFloat(m, 0, 0)
+        if (Oracle.GetString(m, 0, 0) == "12.5" && price == 12.5
+                && Oracle.GetString(m, 0, 1) == "0.1" && Oracle.GetString(m, 0, 2) == "0.1") {
+            Console.WriteLine("[PASS] number and binary float columns")
+        } else {
+            Console.WriteLine("[FAIL] number and binary float columns: " + Oracle.GetString(m, 0, 0)
+                + " / " + Oracle.GetString(m, 0, 1) + " / " + Oracle.GetString(m, 0, 2) + " " + Oracle.RowsError(m))
+        }
+        if (Oracle.GetString(m, 0, 3) == "2026-12-22 10:30:05"
+                && Oracle.GetString(m, 0, 4) == "2026-12-22 10:30:00.123456") {
+            Console.WriteLine("[PASS] date and timestamp columns")
+        } else {
+            Console.WriteLine("[FAIL] date and timestamp columns: " + Oracle.GetString(m, 0, 3) + " / " + Oracle.GetString(m, 0, 4))
+        }
+        if (String_Length(Oracle.GetString(m, 0, 5)) == 5000 && Oracle.GetString(m, 0, 6) == "DEADBEEF"
+                && Oracle.GetString(m, 0, 7) == "CAFE" && String_Length(Oracle.RowsError(m)) == 0) {
+            Console.WriteLine("[PASS] clob, blob and raw columns")
+        } else {
+            Console.WriteLine("[FAIL] clob, blob and raw columns: " + String_FromInt(String_Length(Oracle.GetString(m, 0, 5)))
+                + " / " + Oracle.GetString(m, 0, 6) + " / " + Oracle.GetString(m, 0, 7) + " " + Oracle.RowsError(m))
+        }
+
+        // Numbers and dates do not follow the session's NLS settings.
+        Oracle.Exec(db, "ALTER SESSION SET NLS_NUMERIC_CHARACTERS = ',.'")
+        Oracle.Exec(db, "ALTER SESSION SET NLS_DATE_FORMAT = 'DD/MM/RR'")
+        let nls = Oracle.Query(db, "SELECT price, d FROM amctest_types2", noParams)
+        if (Oracle.GetString(nls, 0, 0) == "12.5" && Oracle.GetString(nls, 0, 1) == "2026-12-22 10:30:05") {
+            Console.WriteLine("[PASS] numbers and dates ignore nls")
+        } else {
+            Console.WriteLine("[FAIL] numbers and dates ignore nls: " + Oracle.GetString(nls, 0, 0) + " / " + Oracle.GetString(nls, 0, 1))
+        }
+        Oracle.Exec(db, "ALTER SESSION SET NLS_NUMERIC_CHARACTERS = '.,'")
+        Oracle.Exec(db, "DROP TABLE amctest_types2")
+        Oracle.Exec(db, "DROP TABLE amctest_typed")
+
         // ── Cleanup + close ──────────────────────────────────
         Oracle.Exec(db, "DROP TABLE amctest_notes")
         Oracle.Close(db)
